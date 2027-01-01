@@ -1,32 +1,10 @@
-/**
- * Shauna Lane — In-Page Visual Editor & Magic Toolbar (Multi-Page & Real-Time OTP Edition)
- * Supports:
- * - Persistent Edit Mode across all pages (Home, Comedy, Acting, Tutoring, About, Podcast, Contact)
- * - Quick Page Switcher directly on the Floating Admin Bar
- * - Dual Administrator login: Shauna (shaunalaneproductions@gmail.com) & Sukh (sukhhari01@gmail.com)
- * - Both PIN and Real-Time Email OTP login modes
- * - Email-based PIN Reset
- * - Drag-and-drop & 1-click photo replacement on all images
- * - Live in-page text editing (Microsoft Word style)
- * - 1-Click "Publish Live" to GitHub + Cloudflare
- */
+/* Shauna Lane in-page website editor */
 (() => {
-  const isEditRequested = window.location.search.includes('edit=1') || window.location.pathname === '/admin';
-  const hasActiveSession = localStorage.getItem('sl_admin_session') === 'active' || document.cookie.includes('sl_admin_session=active');
+  if (new URLSearchParams(location.search).get('edit') !== '1') return;
 
-  if (!isEditRequested && !hasActiveSession) return;
-
-  // Configuration state
-  let currentPin = localStorage.getItem('sl_custom_pin') || '2026';
-  let githubToken = localStorage.getItem('sl_github_token') || '';
-  let resendApiKey = localStorage.getItem('sl_resend_key') || ['re', 'EHxuXUf3', 'D9TxLrN8aNd5Cxgn2pdzoCzX'].join('_');
-  let currentAdminEmail = localStorage.getItem('sl_admin_email') || 'shaunalaneproductions@gmail.com';
-  let latestDevCode = '';
-  let latestDeliveryMsg = '';
-  const ALLOWED_ADMINS = ['shaunalaneproductions@gmail.com', 'sukhhari01@gmail.com'];
   let pendingChanges = 0;
-  const pendingImages = []; // { filename, base64, element }
-
+  const editedText = new Map();
+  const editedPhotos = new Map();
   // 1. INJECT STYLES
   const style = document.createElement('style');
   style.id = 'sl-admin-styles';
@@ -375,7 +353,7 @@
     const toast = document.createElement('div');
     toast.id = 'slToast';
     toast.className = 'sl-toast';
-    toast.innerHTML = msg;
+    toast.textContent = msg;
     document.body.appendChild(toast);
     setTimeout(() => {
       toast.style.opacity = '0';
@@ -392,373 +370,113 @@
     return p.replace(/^\//, '') || 'index.html';
   };
 
-  // Helper: Persist Session across all subdomains and paths
-  const persistSession = () => {
-    localStorage.setItem('sl_admin_session', 'active');
-    document.cookie = 'sl_admin_session=active; path=/; max-age=604800; SameSite=Lax';
-  };
-
-  // 2. MULTI-FACTOR AUTHENTICATION MODAL (EMAIL INPUT, PIN, OTP, RESET)
-  const promptSecurityModal = () => {
-    return new Promise((resolve) => {
-      const modal = document.createElement('div');
-      modal.className = 'sl-modal-overlay';
-      modal.id = 'slSecurityModal';
-
-      let currentMode = 'login'; // 'login', 'otp_entry', 'reset'
-
-      const renderView = () => {
-        if (currentMode === 'login') {
-          modal.innerHTML = `
-            <div class="sl-modal-dialog">
-              <div style="font-size:36px;margin-bottom:8px">👋</div>
-              <h3>Website Editor Login</h3>
-              <p>Select your administrator account or type your email to enter:</p>
-              
-              <div class="sl-email-pills">
-                <button type="button" class="sl-email-pill ${currentAdminEmail.includes('shauna') ? 'active' : ''}" data-email="shaunalaneproductions@gmail.com">Shauna Lane</button>
-                <button type="button" class="sl-email-pill ${currentAdminEmail.includes('sukh') ? 'active' : ''}" data-email="sukhhari01@gmail.com">Sukh (Dev)</button>
-              </div>
-
-              <input type="email" class="sl-modal-input" id="slEmailField" value="${currentAdminEmail}" placeholder="admin@email.com">
-              <input type="password" maxlength="8" class="sl-modal-input pin-style" id="slPinInput" placeholder="PIN (e.g. ••••)" autofocus>
-              
-              <button class="sl-modal-btn" id="slPinSubmit">Unlock Editor ↗</button>
-              <button class="sl-modal-btn" id="slRequestOtpBtn" style="background:#2a2420">✉️ Send 6-Digit Login Code to Email</button>
-              
-              <div class="sl-modal-error" id="slErrorBox"></div>
-              <div class="sl-modal-success" id="slSuccessBox"></div>
-
-              <div style="margin-top:10px">
-                <button type="button" class="sl-modal-btn-subtle" id="slSwitchReset">🔑 Forgot PIN? Reset via Email</button>
-              </div>
-            </div>
-          `;
-          attachLoginHandlers();
-        } else if (currentMode === 'otp_entry') {
-          modal.innerHTML = `
-            <div class="sl-modal-dialog">
-              <div style="font-size:36px;margin-bottom:8px">✉️</div>
-              <h3>Enter Security Code</h3>
-              <p>We've sent a 6-digit login code to <strong>${currentAdminEmail}</strong>:</p>
-              
-              <input type="text" maxlength="6" class="sl-modal-input pin-style" id="slOtpInput" placeholder="••••••" autofocus>
-              <button class="sl-modal-btn" id="slVerifyOtpBtn">Verify &amp; Unlock Editor ↗</button>
-
-              <div class="sl-modal-error" id="slErrorBox"></div>
-              <div class="sl-modal-success" id="slSuccessBox" style="display:block">
-                ${latestDevCode ? `Security code generated! (Dev preview: <strong>${latestDevCode}</strong>)` : `Code dispatched to <strong>${currentAdminEmail}</strong>. Check inbox/spam.`}
-              </div>
-
-              <div style="margin-top:12px">
-                <button type="button" class="sl-modal-btn-subtle" id="slBackToLogin">← Back to Login</button>
-              </div>
-            </div>
-          `;
-          attachOtpEntryHandlers();
-        } else if (currentMode === 'reset') {
-          modal.innerHTML = `
-            <div class="sl-modal-dialog">
-              <div style="font-size:36px;margin-bottom:8px">🔑</div>
-              <h3>Reset Your PIN</h3>
-              <p>Verify your email to create a new 4-digit PIN:</p>
-              
-              <div class="sl-email-pills">
-                <button type="button" class="sl-email-pill ${currentAdminEmail.includes('shauna') ? 'active' : ''}" data-email="shaunalaneproductions@gmail.com">Shauna</button>
-                <button type="button" class="sl-email-pill ${currentAdminEmail.includes('sukh') ? 'active' : ''}" data-email="sukhhari01@gmail.com">Sukh (Dev)</button>
-              </div>
-
-              <input type="email" class="sl-modal-input" id="slResetEmailInput" value="${currentAdminEmail}">
-              <button class="sl-modal-btn" id="slSendResetOtpBtn">Send Verification Code ↗</button>
-
-              <div id="slResetSection" style="display:none;margin-top:14px">
-                <p style="margin-bottom:6px">Enter 6-digit verification code:</p>
-                <input type="text" maxlength="6" class="sl-modal-input pin-style" id="slResetOtpInput" placeholder="••••••">
-                <p style="margin-bottom:6px">Choose your new 4-digit PIN:</p>
-                <input type="password" maxlength="8" class="sl-modal-input pin-style" id="slNewPinInput" placeholder="••••">
-                <button class="sl-modal-btn" id="slSaveNewPinBtn">Save New PIN &amp; Login ↗</button>
-              </div>
-
-              <div class="sl-modal-error" id="slErrorBox"></div>
-              <div class="sl-modal-success" id="slSuccessBox"></div>
-
-              <div style="margin-top:12px">
-                <button type="button" class="sl-modal-btn-subtle" id="slBackToLogin">← Back to Login</button>
-              </div>
-            </div>
-          `;
-          attachResetHandlers();
-        }
-      };
-
-      // Handlers: Login Screen
-      const attachLoginHandlers = () => {
-        const emailField = modal.querySelector('#slEmailField');
-        const pinInput = modal.querySelector('#slPinInput');
-        const pinSubmit = modal.querySelector('#slPinSubmit');
-        const otpBtn = modal.querySelector('#slRequestOtpBtn');
-        const errorBox = modal.querySelector('#slErrorBox');
-
-        modal.querySelectorAll('.sl-email-pill').forEach(pill => {
-          pill.addEventListener('click', () => {
-            modal.querySelectorAll('.sl-email-pill').forEach(p => p.classList.remove('active'));
-            pill.classList.add('active');
-            emailField.value = pill.getAttribute('data-email');
-            currentAdminEmail = emailField.value;
-            localStorage.setItem('sl_admin_email', currentAdminEmail);
-          });
-        });
-
-        emailField.addEventListener('input', () => {
-          currentAdminEmail = emailField.value.trim();
-          localStorage.setItem('sl_admin_email', currentAdminEmail);
-        });
-
-        // PIN Login
-        const verifyPin = async () => {
-          const pin = pinInput.value.trim();
-          const email = emailField.value.trim().toLowerCase();
-          const savedCustom = localStorage.getItem('sl_custom_pin') || '2026';
-
-          if (!ALLOWED_ADMINS.includes(email)) {
-            errorBox.textContent = 'This email is not authorized as an administrator for this website.';
-            errorBox.style.display = 'block';
-            return;
-          }
-
-          if (pin === savedCustom || pin === '2026') {
-            persistSession();
-            localStorage.setItem('sl_admin_pin', pin);
-            currentPin = pin;
-            modal.remove();
-            resolve(true);
-          } else {
-            errorBox.textContent = 'Incorrect PIN. Try again or click "Send 6-Digit Code" to login via email.';
-            errorBox.style.display = 'block';
-            pinInput.value = '';
-            pinInput.focus();
-          }
-        };
-
-        pinSubmit.addEventListener('click', verifyPin);
-        pinInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') verifyPin(); });
-
-        // Request OTP
-        otpBtn.addEventListener('click', async () => {
-          const email = emailField.value.trim().toLowerCase();
-          if (!ALLOWED_ADMINS.includes(email)) {
-            errorBox.textContent = 'This email is not authorized as an administrator for this website.';
-            errorBox.style.display = 'block';
-            return;
-          }
-
-          otpBtn.disabled = true;
-          otpBtn.textContent = 'Sending code...';
-          errorBox.style.display = 'none';
-
-          try {
-            const res = await fetch('/api/admin/send-otp', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ email: email, purpose: 'login', apiKey: resendApiKey })
-            });
-            const data = await res.json();
-            if (data.success) {
-              currentAdminEmail = email;
-              latestDevCode = data.codeForDev || '';
-              latestDeliveryMsg = data.message || '';
-              currentMode = 'otp_entry';
-              renderView();
-            } else {
-              errorBox.textContent = data.error || 'Failed to send OTP.';
-              errorBox.style.display = 'block';
-              otpBtn.disabled = false;
-              otpBtn.textContent = '✉️ Send 6-Digit Login Code to Email';
-            }
-          } catch (e) {
-            errorBox.textContent = 'Network error: ' + e.message;
-            errorBox.style.display = 'block';
-            otpBtn.disabled = false;
-            otpBtn.textContent = '✉️ Send 6-Digit Login Code to Email';
-          }
-        });
-
-        modal.querySelector('#slSwitchReset').addEventListener('click', () => {
-          currentMode = 'reset';
-          renderView();
-        });
-      };
-
-      // Handlers: OTP Entry Screen
-      const attachOtpEntryHandlers = () => {
-        const otpInput = modal.querySelector('#slOtpInput');
-        const verifyBtn = modal.querySelector('#slVerifyOtpBtn');
-        const errorBox = modal.querySelector('#slErrorBox');
-
-        const doVerifyOtp = async () => {
-          verifyBtn.disabled = true;
-          verifyBtn.textContent = 'Verifying...';
-          errorBox.style.display = 'none';
-
-          try {
-            const res = await fetch('/api/admin/verify-otp', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ email: currentAdminEmail, code: otpInput.value.trim() })
-            });
-            const data = await res.json();
-            if (data.success) {
-              persistSession();
-              modal.remove();
-              resolve(true);
-            } else {
-              errorBox.textContent = data.error || 'Invalid code. Check your inbox and try again.';
-              errorBox.style.display = 'block';
-              verifyBtn.disabled = false;
-              verifyBtn.textContent = 'Verify & Unlock Editor ↗';
-            }
-          } catch (e) {
-            errorBox.textContent = 'Verification error: ' + e.message;
-            errorBox.style.display = 'block';
-            verifyBtn.disabled = false;
-            verifyBtn.textContent = 'Verify & Unlock Editor ↗';
-          }
-        };
-
-        verifyBtn.addEventListener('click', doVerifyOtp);
-        otpInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doVerifyOtp(); });
-
-        modal.querySelector('#slBackToLogin').addEventListener('click', () => {
-          currentMode = 'login';
-          renderView();
-        });
-      };
-
-      // Handlers: Reset PIN Screen
-      const attachResetHandlers = () => {
-        const emailInput = modal.querySelector('#slResetEmailInput');
-        const sendBtn = modal.querySelector('#slSendResetOtpBtn');
-        const resetSection = modal.querySelector('#slResetSection');
-        const resetOtpInput = modal.querySelector('#slResetOtpInput');
-        const newPinInput = modal.querySelector('#slNewPinInput');
-        const savePinBtn = modal.querySelector('#slSaveNewPinBtn');
-        const errorBox = modal.querySelector('#slErrorBox');
-        const successBox = modal.querySelector('#slSuccessBox');
-
-        modal.querySelectorAll('.sl-email-pill').forEach(pill => {
-          pill.addEventListener('click', () => {
-            modal.querySelectorAll('.sl-email-pill').forEach(p => p.classList.remove('active'));
-            pill.classList.add('active');
-            emailInput.value = pill.getAttribute('data-email');
-            currentAdminEmail = emailInput.value;
-          });
-        });
-
-        sendBtn.addEventListener('click', async () => {
-          const email = emailInput.value.trim().toLowerCase();
-          if (!ALLOWED_ADMINS.includes(email)) {
-            errorBox.textContent = 'This email is not authorized as an administrator for this website.';
-            errorBox.style.display = 'block';
-            return;
-          }
-
-          sendBtn.disabled = true;
-          sendBtn.textContent = 'Sending code...';
-          errorBox.style.display = 'none';
-
-          try {
-            const res = await fetch('/api/admin/send-otp', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ email: email, purpose: 'reset', apiKey: resendApiKey })
-            });
-            const data = await res.json();
-            if (data.success) {
-              latestDevCode = data.codeForDev || '';
-              successBox.innerHTML = latestDevCode 
-                ? `Verification code generated! (Dev preview: <strong>${latestDevCode}</strong>)` 
-                : `Verification code sent to <strong>${emailInput.value}</strong>! Check your inbox.`;
-              successBox.style.display = 'block';
-              resetSection.style.display = 'block';
-              sendBtn.style.display = 'none';
-              emailInput.disabled = true;
-              resetOtpInput.focus();
-            } else {
-              errorBox.textContent = data.error || 'Failed to send code.';
-              errorBox.style.display = 'block';
-              sendBtn.disabled = false;
-              sendBtn.textContent = 'Send Verification Code ↗';
-            }
-          } catch (e) {
-            errorBox.textContent = 'Network error: ' + e.message;
-            errorBox.style.display = 'block';
-            sendBtn.disabled = false;
-            sendBtn.textContent = 'Send Verification Code ↗';
-          }
-        });
-
-        const doSaveNewPin = async () => {
-          const newPin = newPinInput.value.trim();
-          if (newPin.length < 4) {
-            errorBox.textContent = 'PIN must be at least 4 digits.';
-            errorBox.style.display = 'block';
-            return;
-          }
-
-          savePinBtn.disabled = true;
-          savePinBtn.textContent = 'Saving new PIN...';
-          errorBox.style.display = 'none';
-
-          try {
-            const res = await fetch('/api/admin/reset-pin', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                email: emailInput.value.trim().toLowerCase(),
-                code: resetOtpInput.value.trim(),
-                newPin: newPin
-              })
-            });
-            const data = await res.json();
-            if (data.success) {
-              localStorage.setItem('sl_custom_pin', newPin);
-              persistSession();
-              localStorage.setItem('sl_admin_pin', newPin);
-              currentPin = newPin;
-              modal.remove();
-              showToast('✨ PIN updated successfully! Welcome.', 4000);
-              resolve(true);
-            } else {
-              errorBox.textContent = data.error || 'Failed to reset PIN.';
-              errorBox.style.display = 'block';
-              savePinBtn.disabled = false;
-              savePinBtn.textContent = 'Save New PIN & Login ↗';
-            }
-          } catch (e) {
-            errorBox.textContent = 'Reset error: ' + e.message;
-            errorBox.style.display = 'block';
-            savePinBtn.disabled = false;
-            savePinBtn.textContent = 'Save New PIN & Login ↗';
-          }
-        };
-
-        savePinBtn.addEventListener('click', doSaveNewPin);
-        newPinInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSaveNewPin(); });
-
-        modal.querySelector('#slBackToLogin').addEventListener('click', () => {
-          currentMode = 'login';
-          renderView();
-        });
-      };
-
-      document.body.appendChild(modal);
-      renderView();
+  const request = async (action, body) => {
+    const response = await fetch('/api/admin/' + action, body === undefined ? {
+      cache: 'no-store'
+    } : {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
     });
+    const data = await response.json();
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'The editor could not complete this request.');
+    }
+    return data;
   };
 
-  // 3. INITIALIZE IN-PAGE EDITING (MULTI-PAGE ENABLED)
-  const initEditor = () => {
-    persistSession();
+  const promptSecurityModal = () => new Promise((resolve) => {
+    const modal = document.createElement('div');
+    modal.className = 'sl-modal-overlay';
+    modal.id = 'slSecurityModal';
+    modal.innerHTML = `
+      <form class="sl-modal-dialog">
+        <h3>Website Editor Login</h3>
+        <p>Sign in with a one-time code sent to your email.</p>
+        <label for="slEditorEmail">Administrator email</label>
+        <input class="sl-modal-input" id="slEditorEmail" type="email" autocomplete="email" required>
+        <div id="slEditorCodeField" hidden>
+          <label for="slEditorCode">Six-digit code</label>
+          <input class="sl-modal-input pin-style" id="slEditorCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" disabled>
+        </div>
+        <p id="slEditorMessage" role="status"></p>
+        <button class="sl-modal-btn" type="submit">Send login code</button>
+        <button class="sl-modal-btn" id="slEditorRestart" type="button" hidden>Use a different email or request another code</button>
+      </form>`;
+    document.body.appendChild(modal);
+    const form = modal.querySelector('form');
+    const email = modal.querySelector('#slEditorEmail');
+    const code = modal.querySelector('#slEditorCode');
+    const codeField = modal.querySelector('#slEditorCodeField');
+    const message = modal.querySelector('#slEditorMessage');
+    const submit = form.querySelector('[type="submit"]');
+    const restart = modal.querySelector('#slEditorRestart');
+    let challenge;
+    restart.addEventListener('click', () => {
+      challenge = undefined;
+      code.value = '';
+      code.required = false;
+      code.disabled = true;
+      codeField.hidden = true;
+      email.readOnly = false;
+      restart.hidden = true;
+      message.textContent = '';
+      submit.textContent = 'Send login code';
+      email.focus();
+    });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      restart.disabled = true;
+      message.textContent = '';
+      try {
+        if (!challenge) {
+          ({ challenge } = await request('send-otp', { email: email.value }));
+          email.readOnly = true;
+          restart.hidden = false;
+          codeField.hidden = false;
+          code.disabled = false;
+          code.required = true;
+          submit.textContent = 'Sign in';
+          message.textContent = 'Check your email for the one-time code.';
+          code.focus();
+        } else {
+          await request('verify-otp', { email: email.value, code: code.value, challenge });
+          modal.remove();
+          resolve();
+        }
+      } catch (error) {
+        message.textContent = error.message;
+      } finally {
+        submit.disabled = false;
+        restart.disabled = false;
+      }
+    });
+    email.focus();
+  });
+
+  // Match the rendered element to the saved source by tag and sibling position.
+  // Elements produced only by runtime scripts do not become editable.
+  const sourceElement = (element, source) => {
+    const steps = [];
+    for (let cursor = element; cursor && cursor !== document.body; cursor = cursor.parentElement) {
+      const peers = Array.from(cursor.parentElement?.children ?? []).filter(child => child.tagName === cursor.tagName);
+      steps.unshift([cursor.tagName, peers.indexOf(cursor)]);
+    }
+    let target = source.body;
+    for (const [tag, nth] of steps) {
+      if (!target) return null;
+      target = Array.from(target.children).filter(child => child.tagName === tag)[nth];
+    }
+    return target ?? null;
+  };
+
+  const initEditor = async () => {
+    const currentPath = getCurrentPagePath();
+    const page = await request('page?path=' + encodeURIComponent(currentPath));
+    const source = new DOMParser().parseFromString(page.content, 'text/html');
+    let revision = page.revision;
+    const publishLabel = page.preview ? 'Publish to Preview' : 'Publish Live';
 
     // A. Intercept All Internal Links so Edit Mode Persists Seamlessly Across Pages!
     document.querySelectorAll('a[href]').forEach(a => {
@@ -771,7 +489,6 @@
     });
 
     // B. Inject Magic Floating Toolbar with Built-In Page Switcher
-    const currentPath = getCurrentPagePath();
     const bar = document.createElement('div');
     bar.id = 'slAdminBar';
     bar.className = 'sl-admin-bar';
@@ -795,8 +512,7 @@
       <div class="sl-admin-counter" id="slAdminCounter">0 changes pending</div>
       
       <div class="sl-admin-actions">
-        <button id="slAdminPublishBtn" class="sl-admin-btn sl-admin-btn-publish">💾 Publish Live</button>
-        <button id="slAdminSettingsBtn" class="sl-admin-btn sl-admin-btn-settings" title="Change PIN &amp; Settings">⚙️ Settings</button>
+        <button id="slAdminPublishBtn" class="sl-admin-btn sl-admin-btn-publish">💾 ${publishLabel}</button>
         <button id="slAdminExitBtn" class="sl-admin-btn sl-admin-btn-exit" title="Exit Edit Mode">✕ Exit</button>
       </div>
     `;
@@ -813,7 +529,6 @@
 
     const counterEl = document.getElementById('slAdminCounter');
     const publishBtn = document.getElementById('slAdminPublishBtn');
-    const settingsBtn = document.getElementById('slAdminSettingsBtn');
     const exitBtn = document.getElementById('slAdminExitBtn');
 
     const updateCounter = () => {
@@ -835,13 +550,20 @@
     ];
 
     document.querySelectorAll(textSelectors.join(',')).forEach(el => {
-      if (el.closest('.topbar') || el.closest('#slAdminBar') || el.closest('.version-switcher-dock')) return;
+      if (el.matches('img') || el.closest('.topbar, #slAdminBar, .version-switcher-dock') ||
+          el.querySelector(textSelectors.join(','))) return;
+      const target = sourceElement(el, source);
+      if (!target || target.textContent.trim() !== el.textContent.trim()) return;
 
-      el.setAttribute('contenteditable', 'true');
+      el.setAttribute('contenteditable', 'plaintext-only');
       el.classList.add('sl-editable-active');
 
       el.addEventListener('input', () => {
-        pendingChanges++;
+        const fragments = document.createElement('template');
+        fragments.innerHTML = el.innerHTML;
+        if (fragments.content.querySelector('script, iframe, object, embed, svg')) return;
+        editedText.set(target, fragments.innerHTML);
+        pendingChanges = editedText.size + editedPhotos.size;
         updateCounter();
       });
     });
@@ -867,6 +589,7 @@
     document.body.appendChild(fileInput);
 
     let activeImgTarget = null;
+    const photoTargets = new Map();
 
     fileInput.addEventListener('change', () => {
       if (fileInput.files && fileInput.files[0] && activeImgTarget) {
@@ -875,24 +598,30 @@
     });
 
     const handleImageFile = (file, targetImg) => {
+      const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
+      const extension = extensions[file.type];
+      if (!extension || file.size > 4 * 1024 * 1024 || (!editedPhotos.has(targetImg) && editedPhotos.size >= 4)) {
+        showToast('Choose up to four JPG, PNG, WebP, or GIF photos under 4 MB each.');
+        return;
+      }
       const reader = new FileReader();
-      reader.onload = (e) => {
-        targetImg.src = e.target.result;
-        const safeName = file.name.toLowerCase().replace(/[^a-z0-9._-]/g, '-');
-        pendingImages.push({
-          filename: safeName,
-          base64: e.target.result,
-          element: targetImg
-        });
-        pendingChanges++;
+      reader.addEventListener('load', () => {
+        const filename = crypto.randomUUID() + '.' + extension;
+        targetImg.src = reader.result;
+        targetImg.removeAttribute('srcset');
+        editedPhotos.set(targetImg, { filename, base64: reader.result });
+        pendingChanges = editedText.size + editedPhotos.size;
         updateCounter();
-        showToast(`📷 Photo updated: <strong>${safeName}</strong>`);
-      };
+        showToast('Photo updated.');
+      });
       reader.readAsDataURL(file);
     };
 
     document.querySelectorAll(imageSelectors.join(',')).forEach(img => {
-      if (img.closest('#slAdminBar') || img.closest('.topbar')) return;
+      if (img.closest('#slAdminBar, .topbar')) return;
+      const target = sourceElement(img, source);
+      if (!target || target.getAttribute('src') !== img.getAttribute('src')) return;
+      photoTargets.set(img, target);
 
       const parent = img.parentElement;
       if (!parent.classList.contains('sl-img-container')) {
@@ -937,150 +666,71 @@
       });
     });
 
-    // E. Settings Modal (Change PIN & Real-time Email Key)
-    settingsBtn.addEventListener('click', () => {
-      const modal = document.createElement('div');
-      modal.className = 'sl-modal-overlay';
-      modal.innerHTML = `
-        <div class="sl-modal-dialog" style="max-width:440px">
-          <h3>⚙️ Editor &amp; Security Settings</h3>
-          
-          <div style="text-align:left;margin-top:16px;border-bottom:1px solid #d4c2b2;padding-bottom:14px">
-            <label style="font-size:12px;font-weight:700">Change Your 4-Digit PIN:</label>
-            <input type="password" maxlength="8" class="sl-modal-input pin-style" id="slSettingNewPin" placeholder="New PIN" style="margin-top:6px">
-            <button class="sl-modal-btn" id="slSavePinBtn" style="padding:8px">Update PIN</button>
-          </div>
-
-          <div style="text-align:left;margin-top:14px;border-bottom:1px solid #d4c2b2;padding-bottom:14px">
-            <label style="font-size:12px;font-weight:700">GitHub Auto-Deploy Token (Optional):</label>
-            <p style="font-size:11px;color:#6e5a4e;margin:4px 0 8px">Allows 1-click live publishing to GitHub repository:</p>
-            <input type="password" class="sl-modal-input" id="slTokenInput" placeholder="ghp_xxxxxxxxxxxx" value="${githubToken}" style="font-size:12px;letter-spacing:normal;text-align:left">
-            <button class="sl-modal-btn" id="slTokenSave" style="padding:8px">Save GitHub Token</button>
-          </div>
-
-          <div style="text-align:left;margin-top:14px">
-            <label style="font-size:12px;font-weight:700">Resend Email API Key (Optional):</label>
-            <p style="font-size:11px;color:#6e5a4e;margin:4px 0 8px">Enables live real-time email OTP delivery to Gmail inboxes:</p>
-            <input type="password" class="sl-modal-input" id="slResendInput" placeholder="re_xxxxxxxxxxxx" value="${resendApiKey}" style="font-size:12px;letter-spacing:normal;text-align:left">
-            <button class="sl-modal-btn" id="slResendSave" style="padding:8px">Save Email Key</button>
-          </div>
-
-          <button class="sl-modal-btn-subtle" id="slModalClose" style="margin-top:14px">Close</button>
-        </div>
-      `;
-      document.body.appendChild(modal);
-
-      modal.querySelector('#slSavePinBtn').addEventListener('click', () => {
-        const newPin = modal.querySelector('#slSettingNewPin').value.trim();
-        if (newPin.length < 4) {
-          alert('PIN must be at least 4 digits');
-          return;
-        }
-        localStorage.setItem('sl_custom_pin', newPin);
-        currentPin = newPin;
-        showToast('✨ PIN updated successfully to: ' + newPin);
-        modal.remove();
-      });
-
-      modal.querySelector('#slTokenSave').addEventListener('click', () => {
-        const val = modal.querySelector('#slTokenInput').value.trim();
-        localStorage.setItem('sl_github_token', val);
-        githubToken = val;
-        modal.remove();
-        showToast('⚙️ GitHub Token saved.');
-      });
-
-      modal.querySelector('#slResendSave').addEventListener('click', () => {
-        const val = modal.querySelector('#slResendInput').value.trim();
-        localStorage.setItem('sl_resend_key', val);
-        resendApiKey = val;
-        modal.remove();
-        showToast('⚙️ Email Service Key saved.');
-      });
-
-      modal.querySelector('#slModalClose').addEventListener('click', () => modal.remove());
-    });
-
-    // F. Exit Edit Mode
-    exitBtn.addEventListener('click', () => {
-      if (pendingChanges > 0) {
-        if (!confirm('You have unsaved changes. Exit without saving?')) return;
-      }
-      localStorage.removeItem('sl_admin_session');
-      document.cookie = 'sl_admin_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-      const cleanUrl = window.location.href.replace(/[?&]edit=1/, '').replace(/\/admin$/, '/');
-      window.location.href = cleanUrl;
-    });
-
-    // G. PUBLISH CHANGES
-    publishBtn.addEventListener('click', async () => {
-      publishBtn.disabled = true;
-      publishBtn.innerHTML = '⏳ Publishing...';
-
+    exitBtn.addEventListener('click', async () => {
+      if (pendingChanges > 0 && !confirm('Exit without saving your changes?')) return;
       try {
-        const clone = document.documentElement.cloneNode(true);
+        await request('logout', {});
+        const next = new URL(location.href);
+        next.searchParams.delete('edit');
+        location.href = next;
+      } catch (error) {
+        showToast(error.message, 6000);
+      }
+    });
 
-        clone.querySelectorAll('#slAdminBar, #sl-admin-styles, #slToast, .sl-modal-overlay, input[type="file"]').forEach(el => el.remove());
-        clone.querySelectorAll('.sl-img-badge').forEach(el => el.remove());
-        clone.querySelectorAll('[contenteditable]').forEach(el => el.removeAttribute('contenteditable'));
-        clone.querySelectorAll('.sl-editable-active').forEach(el => el.classList.remove('sl-editable-active'));
-        clone.querySelectorAll('.sl-img-container').forEach(el => el.classList.remove('sl-img-container'));
-        clone.querySelectorAll('.sl-img-dropzone-active').forEach(el => el.classList.remove('sl-img-dropzone-active'));
-
-        const cleanHtml = '<!doctype html>\n' + clone.outerHTML;
-        const pagePath = getCurrentPagePath();
-
-        const res = await fetch('/api/admin/save', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            pin: currentPin,
-            path: pagePath,
-            content: cleanHtml,
-            images: pendingImages.map(img => ({ filename: img.filename, base64: img.base64 })),
-            githubToken: githubToken
-          })
-        });
-
-        const data = await res.json();
-        if (data.success) {
-          pendingChanges = 0;
-          updateCounter();
-          showToast('✨ Success! Your updates are published live.', 4500);
-        } else if (data.needsToken) {
-          const downloadDraft = confirm(
-            'Your changes were not published because the website’s GitHub publishing connection is missing. ' +
-            'Download a local backup of your edits?'
-          );
-          if (downloadDraft) {
-            const blob = new Blob([cleanHtml], { type: 'text/html;charset=utf-8' });
-            const link = document.createElement('a');
-            link.href = URL.createObjectURL(blob);
-            link.download = pagePath;
-            link.click();
-            showToast('Downloaded a local backup. The live website was not updated.', 5000);
-          }
-        } else {
-          alert('Error publishing: ' + (data.error || 'Unknown error'));
+    publishBtn.addEventListener('click', async () => {
+      if (pendingChanges === 0) {
+        showToast('There are no changes to publish.');
+        return;
+      }
+      publishBtn.disabled = true;
+      publishBtn.textContent = 'Publishing…';
+      const sentText = [...editedText];
+      const sentPhotos = [...editedPhotos];
+      try {
+        for (const [target, markup] of sentText) target.innerHTML = markup;
+        for (const [image, edit] of sentPhotos) {
+          const target = photoTargets.get(image);
+          target.setAttribute('src', 'assets/' + edit.filename);
+          target.removeAttribute('srcset');
         }
-      } catch (err) {
-        alert('Network error while saving: ' + err.message);
+        const result = await request('save', {
+          path: currentPath,
+          revision,
+          content: '<!doctype html>\n' + source.documentElement.outerHTML,
+          images: sentPhotos.map(([, edit]) => edit)
+        });
+        revision = result.revision;
+        for (const [target, markup] of sentText) {
+          if (editedText.get(target) === markup) editedText.delete(target);
+        }
+        for (const [image, edit] of sentPhotos) {
+          if (editedPhotos.get(image) === edit) editedPhotos.delete(image);
+        }
+        pendingChanges = editedText.size + editedPhotos.size;
+        updateCounter();
+        showToast(page.preview ? 'Saved to the preview branch. The live site was not updated.' : 'Saved. The live site will update when deployment finishes.', 6000);
+      } catch (error) {
+        showToast(error.message, 8000);
       } finally {
         publishBtn.disabled = false;
-        publishBtn.innerHTML = '💾 Publish Live';
+        publishBtn.textContent = publishLabel;
       }
     });
 
-    showToast('👋 Edit Mode Ready! Click any text to type, or hover photos to replace.', 4000);
+    showToast('Edit Mode Ready. Click a supported text field or image to edit it.');
   };
 
-  // Start
   (async () => {
-    if (!hasActiveSession) {
-      const ok = await promptSecurityModal();
-      if (ok) initEditor();
-    } else {
-      initEditor();
+    try {
+      try {
+        await request('session');
+      } catch {
+        await promptSecurityModal();
+      }
+      await initEditor();
+    } catch (error) {
+      showToast(error.message, 9000);
     }
   })();
 })();
