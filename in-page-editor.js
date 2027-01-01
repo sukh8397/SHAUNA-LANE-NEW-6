@@ -1048,12 +1048,18 @@
           updateCounter();
           showToast('✨ Success! Your updates are published live.', 4500);
         } else if (data.needsToken) {
-          const blob = new Blob([cleanHtml], { type: 'text/html;charset=utf-8' });
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(blob);
-          a.download = pagePath;
-          a.click();
-          showToast('📥 Downloaded updated ' + pagePath + '. Add GitHub token in ⚙️ Settings for auto-push.', 5000);
+          const downloadDraft = confirm(
+            'Your changes were not published because the website’s GitHub publishing connection is missing. ' +
+            'Download a local backup of your edits?'
+          );
+          if (downloadDraft) {
+            const blob = new Blob([cleanHtml], { type: 'text/html;charset=utf-8' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = pagePath;
+            link.click();
+            showToast('Downloaded a local backup. The live website was not updated.', 5000);
+          }
         } else {
           alert('Error publishing: ' + (data.error || 'Unknown error'));
         }
